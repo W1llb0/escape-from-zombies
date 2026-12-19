@@ -3,6 +3,7 @@ import { def, RARITY_COLORS, RARITY_NAMES, CAT_NAMES, CAL_NAMES } from '../data/
 import { itemSize } from '../core/inv';
 import { moveItem, type MoveCtx, type Src, slotAccepts } from '../core/move';
 import { h, toast, fmt } from './dom';
+import { icon3d } from '../gfx/icons';
 
 // ---------- icons ----------
 const GUN_SVG: Record<string, string> = {
@@ -22,6 +23,8 @@ const EMOJI: Record<string, string> = {
 
 export function iconHtml(id: string, px: number): string {
   const d = def(id);
+  const src = icon3d(id);
+  if (src) { const k = px * 1.7 / Math.max(d.w, d.h); return `<img class="i3d" src="${src}" style="width:${Math.round(d.w * k)}px;height:${Math.round(d.h * k)}px">`; }
   if (d.weapon) {
     const vb = d.weapon.kind === 'pistol' || d.weapon.kind === 'revolver' ? '0 0 64 40' : d.weapon.kind === 'smg' ? '0 0 68 40' : '0 0 92 40';
     return `<svg class="gun" viewBox="${vb}" preserveAspectRatio="xMidYMid meet"><g fill="#c8ccc2">${GUN_SVG[d.weapon.kind]}</g></svg>`;
@@ -63,11 +66,15 @@ export function itemEl(it: Item, cell: number, r: boolean, x: number, y: number,
   const el = h('div', { class: 'item' + (hidden ? ' hidden' : '') + (it.fir ? ' fir' : '') });
   el.style.left = x * cell + 'px'; el.style.top = y * cell + 'px';
   el.style.width = w * cell + 'px'; el.style.height = hh * cell + 'px';
-  el.style.background = `linear-gradient(160deg, ${RARITY_COLORS[d.rarity]}55, #14161299)`;
-  el.style.borderColor = RARITY_COLORS[d.rarity];
+  const rc = RARITY_COLORS[d.rarity];
+  el.style.background = `radial-gradient(120% 100% at 50% 100%, ${rc}66 0%, ${rc}22 55%, #1a1e24 100%)`;
+  el.style.borderColor = rc + 'aa';
+  el.style.setProperty('--rc', rc);
   if (hidden) { el.innerHTML = '<span class="q">?</span>'; return el; }
   const ip = Math.min(w, hh) * cell * 0.58;
-  el.innerHTML = `<div class="ic ${r && d.weapon ? 'rot' : ''}">${iconHtml(it.id, ip)}</div><div class="nm">${short(d.name)}</div>`;
+  const i3 = icon3d(it.id);
+  const icon = i3 ? `<img class="i3d" src="${i3}" style="width:${d.w * cell - 4}px;height:${d.h * cell - 4}px;${r ? 'transform:rotate(-90deg)' : ''}">` : iconHtml(it.id, ip);
+  el.innerHTML = `<div class="ic ${r && d.weapon && !i3 ? 'rot' : ''}${i3 ? ' has3d' : ''}">${icon}</div><div class="nm">${short(d.name)}</div>`;
   if ((d.stack ?? 1) > 1 && it.n > 1) el.append(h('div', { class: 'cnt' }, fmt(it.n)));
   if (d.weapon) el.append(h('div', { class: 'cnt' }, `${it.mag ?? 0}/${d.weapon.mag}`));
   if (d.armor && it.dur !== undefined) {

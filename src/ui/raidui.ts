@@ -1,4 +1,3 @@
-import Phaser from 'phaser';
 import { RaidScene, type RaidInput, type RaidResult, type RaidUIApi, type HudState, type RCont } from '../raid/RaidScene';
 import type { LocationDef } from '../data/world';
 import { P } from '../core/state';
@@ -12,32 +11,17 @@ import { playerGrids, inventoryWeight, findSpot } from '../core/inv';
 import { TS, T } from '../raid/mapgen';
 import { unlockAudio } from '../raid/sfx';
 
-let game: Phaser.Game | null = null;
+import { getRenderer, setView } from '../gfx/renderer';
+import { icon3d } from '../gfx/icons';
+import { loadAssets } from '../gfx/assets';
 const DPR = () => Math.min(2, window.devicePixelRatio || 1);
 
-export function ensureGame(): Phaser.Game {
-  if (game) return game;
-  const dpr = DPR();
-  game = new Phaser.Game({
-    type: Phaser.WEBGL, parent: 'game', backgroundColor: '#000000',
-    scale: { mode: Phaser.Scale.NONE, width: innerWidth * dpr, height: innerHeight * dpr, zoom: 1 / dpr },
-    render: { antialias: true, powerPreference: 'high-performance' },
-    input: { keyboard: false, mouse: false, touch: false, gamepad: false },
-    audio: { noAudio: true }, banner: false, fps: { target: 60 },
-  });
-  if (import.meta.env.DEV) (window as any).__game = game;
-  game.events.once('ready', () => { if (!game!.scene.getScene('raid')) game!.loop.sleep(); });
-  window.addEventListener('resize', () => {
-    const d = DPR();
-    game!.scale.resize(innerWidth * d, innerHeight * d);
-    game!.scale.setZoom(1 / d);
-  });
-  return game;
-}
+export function ensureGame() { getRenderer(); }
 
-export function startRaid(loc: LocationDef, onEnd: (r: RaidResult) => void) {
+export async function startRaid(loc: LocationDef, onEnd: (r: RaidResult) => void) {
   unlockAudio();
-  const g = ensureGame();
+  ensureGame();
+  await loadAssets();
   const root = document.getElementById('raid')!;
   root.innerHTML = '';
   root.classList.add('on');
@@ -52,6 +36,7 @@ export function startRaid(loc: LocationDef, onEnd: (r: RaidResult) => void) {
   const timer = h('div', { class: 'timer' }, '00:00');
   const exList = h('div', { class: 'exlist' });
   const weap = h('div', { class: 'weap' });
+  let lastWeap = '';
   const prog = h('div', { class: 'prog' }, h('i'), h('span'));
   const extractBox = h('div', { class: 'extracting' });
   const interactBtn = h('button', { class: 'interact' });
@@ -162,7 +147,7 @@ export function startRaid(loc: LocationDef, onEnd: (r: RaidResult) => void) {
   rightZone.addEventListener('pointerdown', e => { if (isMouse(e)) e.stopImmediatePropagation(); }, true);
   const onBlur = () => { keys.clear(); updKeys(); input.firing = false; };
   window.addEventListener('blur', onBlur);
-  const onVis = () => { if (document.hidden) openPause(); };
+  const onVis = () => { if (document.hidden && !(import.meta.env.DEV && localStorage.noAutoPause)) openPause(); };
   document.addEventListener('visibilitychange', onVis);
 
   // ---------- panels ----------
@@ -275,6 +260,7 @@ export function startRaid(loc: LocationDef, onEnd: (r: RaidResult) => void) {
       c.fillText(e.name + (e.kind === 'closed' ? ' ✕' : ''), e.x + 0.5, e.y - 1.5);
     }
     const px = scene.player.x / TS, py = scene.player.y / TS;
+    void DPR;
     c.fillStyle = '#4af'; c.beginPath(); c.arc(px, py, 1.4, 0, 7); c.fill();
     c.strokeStyle = '#4af'; c.lineWidth = 0.4; c.beginPath(); c.arc(px, py, 3, 0, 7); c.stroke();
     let close = () => {};
@@ -321,7 +307,8 @@ export function startRaid(loc: LocationDef, onEnd: (r: RaidResult) => void) {
       timer.textContent = fmtTime(s.time);
       timer.classList.toggle('warn', s.time < 120);
       exList.innerHTML = s.extracts.map(e => `<div class="ex ${e.kind}"><span class="arr" style="transform:rotate(${e.ang}rad)">➤</span> ${e.name} <b>${Math.round(e.dist)}м</b>${e.kind === 'closed' ? ' ✕' : e.kind === 'flare' ? ' 🎆' : ''}</div>`).join('');
-      weap.innerHTML = `<div class="wn">${s.weapon}</div><div class="wa">${s.ammo}</div>`;
+      const wk = s.weapon + s.ammo + s.weaponId;
+      if (wk !== lastWeap) { lastWeap = wk; const src = s.weaponId ? icon3d(s.weaponId) : undefined; weap.innerHTML = `${src ? `<img class="wimg" src="${src}">` : ''}<div class="wtxt"><div class="wn">${s.weapon}</div><div class="wa">${s.ammo}</div></div>`; }
       const pr = s.reload > 0 ? s.reload : s.action;
       prog.style.display = pr > 0 ? 'block' : 'none';
       if (pr > 0) { (prog.firstChild as HTMLElement).style.width = pr * 100 + '%'; (prog.lastChild as HTMLElement).textContent = s.reload > 0 ? 'Перезарядка' : s.actionName; }
@@ -350,12 +337,14 @@ export function startRaid(loc: LocationDef, onEnd: (r: RaidResult) => void) {
     closeAllPanels();
     root.innerHTML = ''; root.classList.remove('on'); document.body.classList.remove('inraid');
     document.getElementById('game')!.classList.remove('on');
-    g.scene.remove('raid');
-    g.loop.sleep();
+    setView(null);
+    sc.dispose();
   };
 
-  g.loop.wake();
-  if (g.scene.getScene('raid')) g.scene.remove('raid');
-  g.scene.add('raid', RaidScene, true, { loc, input, ui, dpr: DPR() });
+  const overlay = h('div', { class: 'wlabels' });
+  root.prepend(overlay);
+  const sc = new RaidScene({ loc, input, ui, overlay });
+  if (import.meta.env.DEV) (window as any).__raid = sc;
+  setView(sc);
   void iconHtml;
 }

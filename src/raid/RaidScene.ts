@@ -1,6 +1,7 @@
-import Phaser from 'phaser';
+import type * as THREE from 'three';
 import { generateMap, TS, T, F_SOLID, F_OPAQUE, F_BULLET, flagFor, type MapData, type ExtractDef } from './mapgen';
-import { makeTextures } from './textures';
+import { World3D, ActorView } from './world3d';
+import type { CharId } from '../gfx/assets';
 import { sfx } from './sfx';
 import { CONTAINERS, rollLoot, type ContainerType } from '../data/loot';
 import { def } from '../data/items';
@@ -22,7 +23,7 @@ export interface RaidResult {
 }
 export interface RCont {
   id: number; x: number; y: number; type: string; name: string; icon: string; grid: GridData;
-  searched: boolean; hidden: number; spr?: Phaser.GameObjects.Image; locked?: string; tx?: number; ty?: number; search: number;
+  searched: boolean; hidden: number; obj?: THREE.Object3D; locked?: string; tx?: number; ty?: number; search: number;
 }
 export interface RaidUIApi {
   ready(s: RaidScene): void;
@@ -36,7 +37,7 @@ export interface RaidUIApi {
 }
 export interface HudState {
   hp: number; maxHp: number; energy: number; water: number; stamina: number; bleed: number; fracture: boolean; pain: boolean;
-  weapon: string; ammo: string; reload: number; action: number; actionName: string; time: number;
+  weapon: string; weaponId?: string; ammo: string; reload: number; action: number; actionName: string; time: number;
   extracts: { name: string; dist: number; ang: number; kind: string }[];
   extracting: number; extractName: string; weight: number; slot: string;
   buffs: string[];
@@ -48,18 +49,32 @@ const dist = (ax: number, ay: number, bx: number, by: number) => Math.hypot(bx -
 
 abstract class Actor {
   alive = true; ang = 0; hitFlash = 0; vx = 0; vy = 0;
-  spr: Phaser.GameObjects.Container;
-  body: Phaser.GameObjects.Image;
-  gun?: Phaser.GameObjects.Image;
-  constructor(public s: RaidScene, public x: number, public y: number, public r: number, public hp: number, public maxHp: number, public faction: Faction, tex: string) {
-    this.body = s.add.image(0, 0, tex);
-    this.spr = s.add.container(x, y, [this.body]).setDepth(20);
+  view: ActorView;
+  constructor(public s: RaidScene, public x: number, public y: number, public r: number, public hp: number, public maxHp: number, public faction: Faction, kind: 'player' | 'zombie' | 'bandit', char: CharId, height: number, tint?: number) {
+    this.view = new ActorView(s.w, kind, char, height, tint);
+    this.view.lastX = x / TS; this.view.lastZ = y / TS;
   }
-  sync() {
-    this.spr.setPosition(this.x, this.y).setRotation(this.ang);
-    if (this.hitFlash > 0) { this.body.setTint(0xff7777); } else this.body.clearTint();
-  }
+  sync(dt: number) { this.view.sync(dt, this.x, this.y, this.ang, this.animOpts()); }
+  animOpts(): { aim?: boolean; sprint?: boolean; chase?: boolean } { return {}; }
   abstract die(src: Actor | null): void;
+}
+
+/** which toon-kit gun mesh represents an item in the character's hands */
+export function gunMesh(id: string | undefined): string | null {
+  if (!id) return null;
+  const d = def(id);
+  if (d.melee) return id.includes('knife') || id.includes('machete') ? (id.includes('machete') ? 'Knife_2' : 'Knife_1') : 'Shovel';
+  const w = d.weapon; if (!w) return null;
+  if (id === 'shotgun_double') return 'ShortCannon';
+  if (id === 'lmg_titan') return 'GrenadeLauncher';
+  if (id === 'rifle_taiga') return 'Sniper_2';
+  if (id === 'revolver_bison') return 'Revolver';
+  if (id === 'pistol_auto') return 'Revolver_Small';
+  switch (w.kind) {
+    case 'pistol': return 'Pistol'; case 'revolver': return 'Revolver'; case 'smg': return 'SMG'; case 'shotgun': return 'Shotgun';
+    case 'sniper': return 'Sniper'; case 'lmg': return 'GrenadeLauncher';
+    default: return d.price > 40000 ? 'Sniper' : 'AK';
+  }
 }
 
 // ---------------- player ----------------
@@ -69,20 +84,18 @@ class Player extends Actor {
   fireCd = 0; reloadT = 0; reloadTotal = 0; swapT = 0; meleeCd = 0; recoil = 0;
   actionT = 0; actionTotal = 0; actionItem: Item | null = null; actionName = '';
   stepT = 0; staminaLock = 0; burstLock = false;
+  sprinting = false;
   constructor(s: RaidScene, x: number, y: number) {
-    super(s, x, y, 12, maxHp(), maxHp(), 'p', 'ch_player');
-    this.gun = s.add.image(14, 4, 'gun_pistol').setOrigin(0, 0.5);
-    this.spr.addAt(this.gun, 0);
+    super(s, x, y, 12, maxHp(), maxHp(), 'p', 'player', 'soldier', 1.5);
     this.slot = P.gear.primary ? 'primary' : P.gear.secondary ? 'secondary' : 'melee';
     this.updateGun();
   }
+  animOpts() { return { aim: this.s.input2.aiming, sprint: this.sprinting }; }
   weaponItem(): Item | undefined { return this.slot === 'melee' ? undefined : P.gear[this.slot]; }
   wstats(): WeaponStats | undefined { const it = this.weaponItem(); return it ? def(it.id).weapon : undefined; }
   updateGun() {
-    const w = this.wstats();
-    const kind = w ? w.kind : 'melee';
-    this.gun!.setTexture('gun_' + kind).setVisible(!!w || !!P.gear.melee);
-    this.gun!.setPosition(w ? 8 : 10, w && (w.kind === 'pistol' || w.kind === 'revolver') ? 2 : 4);
+    const it = this.slot === 'melee' ? P.gear.melee : this.weaponItem();
+    this.view.setGun(gunMesh(it?.id));
   }
   die(src: Actor | null) {
     if (!this.alive) return;
@@ -92,11 +105,11 @@ class Player extends Actor {
 }
 
 // ---------------- zombies ----------------
-const ZSTATS: Record<ZType, { hp: number; walk: number; run: number; dmg: number; cd: number; sight: number; r: number; xp: number; tex: string }> = {
-  walker: { hp: 75, walk: 34, run: 64, dmg: 10, cd: 1.35, sight: 7.5, r: 12, xp: 15, tex: 'ch_z_walker' },
-  runner: { hp: 50, walk: 50, run: 150, dmg: 7, cd: 0.9, sight: 9, r: 10, xp: 25, tex: 'ch_z_runner' },
-  brute: { hp: 330, walk: 32, run: 74, dmg: 26, cd: 1.8, sight: 7, r: 19, xp: 120, tex: 'ch_z_brute' },
-  spitter: { hp: 85, walk: 34, run: 70, dmg: 10, cd: 1.2, sight: 9, r: 12, xp: 50, tex: 'ch_z_spitter' },
+const ZSTATS: Record<ZType, { hp: number; walk: number; run: number; dmg: number; cd: number; sight: number; r: number; xp: number; char: CharId; h: number; tints: number[] }> = {
+  walker: { hp: 75, walk: 34, run: 64, dmg: 10, cd: 1.35, sight: 7.5, r: 12, xp: 15, char: 'zombie', h: 1.32, tints: [0xffffff, 0xd8d0b8, 0xb8c4b0, 0xc8b8b8] },
+  runner: { hp: 50, walk: 50, run: 150, dmg: 7, cd: 0.9, sight: 9, r: 10, xp: 25, char: 'zombie', h: 1.26, tints: [0xe0a090, 0xd09888] },
+  brute: { hp: 330, walk: 32, run: 74, dmg: 26, cd: 1.8, sight: 7, r: 19, xp: 120, char: 'brute', h: 1.8, tints: [0xffffff, 0xc8b0a0] },
+  spitter: { hp: 85, walk: 34, run: 70, dmg: 10, cd: 1.2, sight: 9, r: 12, xp: 50, char: 'zombie', h: 1.32, tints: [0x9ae070, 0xb0e060] },
 };
 
 class Zombie extends Actor {
@@ -106,11 +119,12 @@ class Zombie extends Actor {
   senseT = Math.random() * 0.3; atkCd = 0; groanT = 2 + Math.random() * 8; wanderT = Math.random() * 4; spitCd = 2;
   stuckT = 0; lx = 0; ly = 0;
   constructor(s: RaidScene, x: number, y: number, public type: ZType) {
-    super(s, x, y, ZSTATS[type].r, ZSTATS[type].hp, ZSTATS[type].hp, 'z', ZSTATS[type].tex);
-    this.st = ZSTATS[type];
+    const st = ZSTATS[type];
+    super(s, x, y, st.r, st.hp, st.hp, 'z', 'zombie', st.char, st.h * (0.94 + Math.random() * 0.12), st.tints[Math.floor(Math.random() * st.tints.length)]);
+    this.st = st;
     this.ang = Math.random() * Math.PI * 2;
-    this.spr.setDepth(19);
   }
+  animOpts() { return { chase: this.state === 'chase' }; }
   die(src: Actor | null) {
     if (!this.alive) return;
     this.alive = false;
@@ -130,8 +144,9 @@ class Bandit extends Actor {
   home: { x: number; y: number }; tx: number; ty: number;
   target: Actor | null = null; react = 0; fireCd = 0; burst = 0; reloadT = 0; senseT = 0; strafeT = 0; strafeDir = 1;
   lastSeenT = 0; lsx = 0; lsy = 0; moveT = 0; stuckT = 0; lx = 0; ly = 0; barkT = 0;
-  constructor(s: RaidScene, x: number, y: number, tier: number, public boss = false) {
-    super(s, x, y, boss ? 15 : 12, boss ? 520 : 100, boss ? 520 : 100, 'b', boss ? 'ch_boss' : 'ch_bandit');
+  constructor(s: RaidScene, x: number, y: number, tier: number, public boss = false, guard = false) {
+    super(s, x, y, boss ? 15 : 12, boss ? 520 : 100, boss ? 520 : 100, 'b', 'bandit', boss ? 'soldier' : guard ? 'hazmat' : 'bandit', boss ? 1.78 : 1.5,
+      boss ? 0x6a3030 : guard ? undefined : [0xffffff, 0x9a8a7a, 0x7a8a9a, 0xb0a070, 0x707070][Math.floor(Math.random() * 5)]);
     const gid = boss ? 'lmg_titan' : BANDIT_GUNS[Math.min(2, tier)][Math.floor(Math.random() * 5)];
     this.weapon = makeItem(gid); this.w = def(gid).weapon!;
     const cal = this.w.caliber;
@@ -143,11 +158,10 @@ class Bandit extends Actor {
     const hm = boss ? 'helmet_tac' : Math.random() < 0.2 + tier * 0.2 ? [['helmet_hard', 'helmet_moto'], ['helmet_moto', 'helmet_army'], ['helmet_army', 'helmet_tac']][Math.min(2, tier)][Math.random() < 0.7 ? 0 : 1] : null;
     if (hm) this.helmet = makeItem(hm);
     this.home = { x, y }; this.tx = x; this.ty = y;
-    this.gun = s.add.image(8, 4, 'gun_' + this.w.kind).setOrigin(0, 0.5);
-    this.spr.addAt(this.gun, 0);
+    this.view.setGun(gunMesh(gid));
     this.ang = Math.random() * 6.28;
-    if (boss) { this.spr.setScale(1.15); }
   }
+  animOpts() { return { aim: this.state === 'combat' }; }
   die(src: Actor | null) {
     if (!this.alive) return;
     this.alive = false;
@@ -156,65 +170,39 @@ class Bandit extends Actor {
 }
 
 interface Bullet { x: number; y: number; dx: number; dy: number; speed: number; left: number; dmg: number; pen: number; owner: Actor; tracer: number; px: number; py: number; life: number }
-interface Proj { x: number; y: number; vx: number; vy: number; t: number; kind: 'frag' | 'fire' | 'noise' | 'spit'; dmg: number; radius: number; spr: Phaser.GameObjects.Image; owner: Actor; z: number; vz: number; pops?: number }
-interface Fire { x: number; y: number; r: number; t: number; dmg: number; parts: Phaser.GameObjects.Image[] }
-interface Extract extends ExtractDef { px: number; py: number; ring?: Phaser.GameObjects.Image; label?: Phaser.GameObjects.Text; flareUsed?: boolean }
+interface Proj { x: number; y: number; vx: number; vy: number; t: number; kind: 'frag' | 'fire' | 'noise' | 'spit'; dmg: number; radius: number; spr: THREE.Object3D; owner: Actor; z: number; vz: number; pops?: number }
+interface Fire { x: number; y: number; r: number; t: number; dmg: number }
+interface Extract extends ExtractDef { px: number; py: number; idx: number; flareUsed?: boolean }
 
 const NR = 180;
 
-export class RaidScene extends Phaser.Scene {
-  loc!: LocationDef; map!: MapData; layer!: Phaser.Tilemaps.TilemapLayer; tmap!: Phaser.Tilemaps.Tilemap;
+export class RaidScene {
+  loc!: LocationDef; map!: MapData; w!: World3D;
   input2!: RaidInput; ui!: RaidUIApi;
   player!: Player; zombies: Zombie[] = []; bandits: Bandit[] = [];
   conts: RCont[] = []; bullets: Bullet[] = []; projs: Proj[] = []; fires: Fire[] = []; extracts: Extract[] = [];
   doors: { x: number; y: number; key: string }[] = [];
   flow!: Int16Array; flowQ!: Int32Array; flowT = 0;
   rays = new Float32Array(NR);
-  dark!: Phaser.GameObjects.Graphics; visG!: Phaser.GameObjects.Graphics; tracerG!: Phaser.GameObjects.Graphics;
   timeLeft = 0; elapsed = 0; ended = false; paused = false;
   kills: Record<string, number> = {}; xp = 0; searched = 0;
   startUids = new Set<string>();
   extracting = 0; extractAt: Extract | null = null;
   openCont: RCont | null = null; searchT = 0;
   hudT = 0; interactTarget: { kind: 'cont' | 'door'; c?: RCont; d?: { x: number; y: number; key: string } } | null = null;
-  decals: Phaser.GameObjects.Image[] = [];
-  dmgTexts: Phaser.GameObjects.Text[] = [];
-  dpr = 1;
-  baseZoom = 1;
+  timers: { t: number; fn: () => void }[] = [];
 
-  constructor() { super('raid'); }
-
-  init(data: { loc: LocationDef; input: RaidInput; ui: RaidUIApi; dpr: number }) {
-    this.loc = data.loc; this.input2 = data.input; this.ui = data.ui; this.dpr = data.dpr;
-    this.zombies = []; this.bandits = []; this.conts = []; this.bullets = []; this.projs = []; this.fires = []; this.extracts = [];
-    this.kills = {}; this.xp = 0; this.searched = 0; this.ended = false; this.extracting = 0; this.openCont = null; this.decals = []; this.dmgTexts = [];
+  constructor(data: { loc: LocationDef; input: RaidInput; ui: RaidUIApi; overlay: HTMLElement }) {
+    this.loc = data.loc; this.input2 = data.input; this.ui = data.ui;
+    this.create(data.overlay);
   }
+  later(sec: number, fn: () => void) { this.timers.push({ t: sec, fn }); }
 
-  create() {
-    makeTextures(this);
+  create(overlay: HTMLElement) {
     const loc = this.loc;
     const m = this.map = generateMap(loc, Date.now());
     this.timeLeft = loc.time;
-    // tilemap
-    const data: number[][] = [];
-    for (let y = 0; y < m.h; y++) { const row: number[] = []; for (let x = 0; x < m.w; x++) row.push(this.tileIndex(x, y)); data.push(row); }
-    this.tmap = this.make.tilemap({ data, tileWidth: TS, tileHeight: TS });
-    const ts = this.tmap.addTilesetImage('tiles', 'tiles', TS, TS, 0, 0)!;
-    this.layer = this.tmap.createLayer(0, ts, 0, 0)!.setDepth(0);
-    this.cameras.main.setBounds(0, 0, m.w * TS, m.h * TS);
-    this.cameras.main.setBackgroundColor('#000');
-
-    // props
-    for (const p of m.props) {
-      if (p.kind === 'car') {
-        const vert = p.w === 2;
-        const img = this.add.image((p.x + p.w / 2) * TS, (p.y + p.h / 2) * TS, 'p_car_v').setDepth(5);
-        img.setDisplaySize(64, 96);
-        if (!vert) img.setRotation(Math.PI / 2);
-        if (Math.random() < 0.5) img.rotation += Math.PI;
-        img.setTint(Phaser.Display.Color.GetColor(150 + Math.random() * 105, 150 + Math.random() * 105, 150 + Math.random() * 105));
-      } else this.add.image((p.x + 0.5) * TS, (p.y + 0.5) * TS, 'p_' + p.kind).setRotation(p.rot * Math.PI / 2).setDepth(5);
-    }
+    this.w = new World3D(m, loc, overlay, NR);
     // containers
     let cid = 0;
     const questIds = questSpawns(loc.id);
@@ -223,7 +211,7 @@ export class RaidScene extends Phaser.Scene {
       const g = newGrid(ct.w, ct.h);
       for (const l of rollLoot(ct, loc.tier)) { const it = makeItem(l.id, l.n); it.fir = true; addToGrid(g, it); }
       const rc: RCont = { id: cid++, x: (c.x + 0.5) * TS, y: (c.y + 0.5) * TS, type: c.type, name: ct.name, icon: ct.icon, grid: g, searched: false, hidden: 0, locked: c.locked, tx: c.x, ty: c.y, search: ct.search };
-      if (c.type !== 'car') rc.spr = this.add.image(rc.x, rc.y, 'c_' + c.type).setDepth(6);
+      this.w.addContainer(rc.id, c.type, c.x, c.y, !!c.locked);
       this.conts.push(rc);
     }
     // quest items → random indoor containers far from spawn
@@ -235,54 +223,41 @@ export class RaidScene extends Phaser.Scene {
       if (addToGrid(c.grid, it) > 0) { c.grid.h += 2; addToGrid(c.grid, it); }
     }
     this.doors = m.doors.map(d => ({ ...d }));
-
-    // extracts
-    for (const e of m.extracts) {
-      const ex: Extract = { ...e, px: (e.x + 0.5) * TS, py: (e.y + 0.5) * TS };
-      if (e.kind === 'flare') this.add.image(ex.px, ex.py, 'p_heli').setDepth(2).setAlpha(0.9);
-      if (e.kind !== 'closed') ex.ring = this.add.image(ex.px, ex.py, 'fx_ring').setDepth(3).setDisplaySize(TS * 3.6, TS * 3.6).setAlpha(e.kind === 'flare' ? 0.5 : 0.85);
-      ex.label = this.add.text(ex.px, ex.py - TS * 2.2, e.name + (e.kind === 'closed' ? ' (закрыто)' : ''), { fontFamily: 'system-ui, sans-serif', fontSize: '13px', color: e.kind === 'closed' ? '#ff7a7a' : '#9dff9d', stroke: '#000', strokeThickness: 3, resolution: 2 }).setOrigin(0.5).setDepth(40);
-      this.extracts.push(ex);
-    }
+    m.extracts.forEach((e, idx) => this.extracts.push({ ...e, px: (e.x + 0.5) * TS, py: (e.y + 0.5) * TS, idx }));
 
     // actors
     this.player = new Player(this, (m.spawn.x + 0.5) * TS, (m.spawn.y + 0.5) * TS);
-    this.player.spr.setDepth(22);
     for (const z of m.zombies) this.zombies.push(new Zombie(this, (z.x + 0.5) * TS, (z.y + 0.5) * TS, z.type));
-    for (const b of m.bandits) {
-      const bd = new Bandit(this, (b.x + 0.5) * TS, (b.y + 0.5) * TS, this.loc.tier + (b.guard ? 1 : 0), !!b.boss);
-      this.bandits.push(bd);
-    }
+    for (const b of m.bandits) this.bandits.push(new Bandit(this, (b.x + 0.5) * TS, (b.y + 0.5) * TS, this.loc.tier + (b.guard ? 1 : 0), !!b.boss, !!b.guard));
     for (const it of Object.values(P.gear)) if (it) { this.startUids.add(it.uid); if (it.grid) for (const { p } of walk(it.grid)) this.startUids.add(p.item.uid); }
     for (const { p } of walk(P.pockets)) this.startUids.add(p.item.uid);
 
-    // fx layers
-    this.tracerG = this.add.graphics().setDepth(30);
-    this.dark = this.add.graphics().setDepth(50);
-    this.visG = this.make.graphics({}, false);
-    const mask = this.visG.createGeometryMask();
-    mask.setInvertAlpha(true);
-    this.dark.setMask(mask);
-
+    this.w.batch.build(this.w.scene);
     this.flow = new Int16Array(m.w * m.h);
     this.flowQ = new Int32Array(m.w * m.h);
-
-    const cam = this.cameras.main;
-    this.resize();
-    cam.startFollow(this.player.spr, true, 0.15, 0.15);
-    this.scale.on('resize', this.resize, this);
-    this.events.once('shutdown', () => this.scale.off('resize', this.resize, this));
+    this.updateVision();
     this.ui.toast(`${loc.name}. Найдите точку эвакуации!`, 'info');
     this.ui.ready(this);
   }
 
-  resize() {
-    const cssH = this.scale.height / this.dpr;
-    this.baseZoom = Phaser.Math.Clamp(cssH / (12.5 * TS), 0.7, 1.5);
-    this.cameras.main.setZoom(this.baseZoom * this.dpr);
+  /** called by the renderer every frame */
+  frame(dt: number, r: THREE.WebGLRenderer) {
+    if (!this.ended && !this.paused) this.update(dt);
+    else if (this.ended) for (const a of [this.player, ...this.zombies, ...this.bandits]) a.view.inst.mixer.update(this.paused ? 0 : dt);
+    for (let i = this.timers.length - 1; i >= 0; i--) { const t = this.timers[i]; t.t -= dt; if (t.t <= 0) { this.timers.splice(i, 1); t.fn(); if (this.disposed) return; } }
+    const p = this.player;
+    this.w.vision(p.x, p.y, this.rays, r);
+    this.w.frame(this.paused ? 0 : dt, r, p.x, p.y, p.ang, this.input2.aiming || !!this.input2.mouse, true);
+  }
+  resize(w: number, h: number) { this.w.resize(w, h); }
+  disposed = false;
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const a of [this.player, ...this.zombies, ...this.bandits]) a.view.dispose();
+    this.w.dispose();
   }
 
-  tileIndex(x: number, y: number) { return this.map.tiles[y * this.map.w + x] * 4 + ((x * 7 + y * 13 + ((x * y) % 5)) % 4); }
   flagAt(px: number, py: number) { const x = Math.floor(px / TS), y = Math.floor(py / TS); if (x < 0 || y < 0 || x >= this.map.w || y >= this.map.h) return F_SOLID | F_OPAQUE | F_BULLET; return this.map.flags[y * this.map.w + x]; }
 
   // DDA raycast in tile grid. Returns distance to first cell with mask flags.
@@ -309,9 +284,8 @@ export class RaidScene extends Phaser.Scene {
   }
 
   // ---------------- main loop ----------------
-  update(_t: number, dms: number) {
+  update(dt: number) {
     if (this.ended || this.paused) return;
-    const dt = Math.min(0.05, dms / 1000);
     this.elapsed += dt;
     this.timeLeft -= dt;
     if (this.timeLeft <= 0) { this.endRaid('mia', 'Время вышло'); return; }
@@ -327,7 +301,12 @@ export class RaidScene extends Phaser.Scene {
     this.updateVision();
     this.updateExtract(dt);
     this.updateSearch(dt);
-    for (const a of [this.player, ...this.zombies, ...this.bandits]) if (a.alive) { a.hitFlash -= dt; a.sync(); }
+    const p = this.player;
+    for (const a of [this.player, ...this.zombies, ...this.bandits]) {
+      if (!a.view.shown && a !== p) continue;
+      if (a !== p && Math.abs(a.x - p.x) > TS * 22 && Math.abs(a.y - p.y) > TS * 16) continue;
+      a.hitFlash -= dt; a.sync(dt);
+    }
     this.hudT -= dt;
     if (this.hudT <= 0) { this.hudT = 0.1; this.pushHud(); }
   }
@@ -365,6 +344,7 @@ export class RaidScene extends Phaser.Scene {
     if (this.openCont) { mx = 0; my = 0; }
     const sprintWanted = (inp.sprint || mag > 0.93) && !inp.aiming && !inp.firing && p.actionT <= 0 && !(p.fracture && p.pain <= 0);
     const sprinting = sprintWanted && mag > 0.3 && p.stamina > 0 && p.staminaLock <= 0;
+    p.sprinting = sprinting;
     if (sprinting) { p.stamina -= dt * 16; if (p.stamina <= 0) { p.stamina = 0; p.staminaLock = 1.5; } }
     else { p.staminaLock -= dt; p.stamina = Math.min(100, p.stamina + dt * (mag > 0.1 ? 9 : 15)); }
     const sp = this.playerSpeed() * (sprinting ? 1.5 : 1);
@@ -377,7 +357,7 @@ export class RaidScene extends Phaser.Scene {
     // aim
     let aimAng: number | null = null;
     if (inp.mouse) {
-      const wp = this.cameras.main.getWorldPoint(inp.mouse.x * this.dpr, inp.mouse.y * this.dpr);
+      const wp = this.w.screenToWorld(inp.mouse.x, inp.mouse.y);
       aimAng = Math.atan2(wp.y - p.y, wp.x - p.x);
     } else if (inp.aiming && Math.hypot(inp.ax, inp.ay) > 0.1) {
       aimAng = Math.atan2(inp.ay, inp.ax);
@@ -385,9 +365,6 @@ export class RaidScene extends Phaser.Scene {
     }
     if (aimAng !== null) p.ang = aimAng;
     else if (mag > 0.1) p.ang = ANG(p.ang + ANG(Math.atan2(my, mx) - p.ang) * Math.min(1, dt * 12));
-    const cam = this.cameras.main;
-    const look = aimAng !== null ? 70 : 20;
-    cam.setFollowOffset(-Math.cos(p.ang) * look, -Math.sin(p.ang) * look);
 
     // timers
     p.fireCd -= dt; p.meleeCd -= dt; p.swapT -= dt;
@@ -411,7 +388,7 @@ export class RaidScene extends Phaser.Scene {
     const range = (w?.range ?? 2) * TS;
     let best: Actor | null = null, bd = 0.26;
     for (const e of [...this.zombies, ...this.bandits]) {
-      if (!e.alive || !e.spr.visible) continue;
+      if (!e.alive || !e.view.shown) continue;
       const d = dist(p.x, p.y, e.x, e.y);
       if (d > range) continue;
       const da = Math.abs(ANG(Math.atan2(e.y - p.y, e.x - p.x) - a));
@@ -440,8 +417,8 @@ export class RaidScene extends Phaser.Scene {
     const ammo = def(it.ammo ?? 'ammo_9_fmj').ammo!;
     this.fireWeapon(p, w, ammo.dmg, ammo.pen, p.ang, p.recoil);
     p.recoil = Math.min(w.recoil * 6, p.recoil + w.recoil);
-    this.cameras.main.shake(60, 0.0015 * Math.min(3, w.recoil));
-    if ((it.mag ?? 0) <= 0 && this.hasAmmo(w.caliber)) setTimeout(() => this.player.alive && this.reload(), 150);
+    this.w.shake(0.04 * Math.min(3, w.recoil));
+    if ((it.mag ?? 0) <= 0 && this.hasAmmo(w.caliber)) this.later(0.15, () => this.player.alive && this.reload());
   }
 
   fireWeapon(owner: Actor, w: WeaponStats, ammoDmg: number, pen: number, ang: number, extraSpread: number) {
@@ -454,8 +431,7 @@ export class RaidScene extends Phaser.Scene {
       // spawn from owner's center so bullets do not skip walls; tracers start at muzzle
       this.bullets.push({ x: owner.x, y: owner.y, px: muzzleX, py: muzzleY, dx: Math.cos(a), dy: Math.sin(a), speed: 1500 + Math.random() * 200, left: w.range * TS * (pellets > 1 ? 1 : 1.3), dmg: w.dmg * ammoDmg * npcMul * (0.9 + Math.random() * 0.2), pen, owner, tracer: 0, life: 0 });
     }
-    const fl = this.add.image(muzzleX, muzzleY, 'fx_flash').setDepth(31).setScale(1.2).setRotation(ang);
-    this.tweens.add({ targets: fl, alpha: 0, scale: 0.4, duration: 70, onComplete: () => fl.destroy() });
+    this.w.muzzle(owner.x, owner.y, ang, w.kind === 'shotgun' || w.recoil > 2.5);
     sfx.shot(w.kind, dist(owner.x, owner.y, this.player.x, this.player.y));
     this.noise(owner.x, owner.y, w.noise, owner);
   }
@@ -503,8 +479,7 @@ export class RaidScene extends Phaser.Scene {
     p.meleeCd = 1 / ms.rate;
     sfx.swing();
     this.noise(p.x, p.y, 1.5, p);
-    // swing anim
-    if (p.gun) { this.tweens.add({ targets: p.gun, angle: { from: -50, to: 40 }, duration: 140, yoyo: false, onComplete: () => p.gun && p.gun.setAngle(0) }); }
+    p.view.attack('melee');
     let hit = false;
     for (const e of [...this.zombies, ...this.bandits]) {
       if (!e.alive) continue;
@@ -599,9 +574,9 @@ export class RaidScene extends Phaser.Scene {
     const g = this.findPlayerItem(it.uid); if (!g) return;
     if (it.n > 1) it.n--; else removeFromGrid(g, it.uid);
     let range = 7 * TS;
-    if (this.input2.mouse) { const wp = this.cameras.main.getWorldPoint(this.input2.mouse.x * this.dpr, this.input2.mouse.y * this.dpr); range = Math.min(9 * TS, dist(p.x, p.y, wp.x, wp.y)); }
+    if (this.input2.mouse) { const wp = this.w.screenToWorld(this.input2.mouse.x, this.input2.mouse.y); range = Math.min(9 * TS, dist(p.x, p.y, wp.x, wp.y)); }
     const v = range * 1.6;
-    const spr = this.add.image(p.x, p.y, d.throw!.kind === 'fire' ? 'fx_fire' : 'fx_grenade').setDepth(25).setScale(d.throw!.kind === 'fire' ? 0.6 : 1);
+    const spr = this.w.projectile(d.throw!.kind);
     this.projs.push({ x: p.x, y: p.y, vx: Math.cos(p.ang) * v, vy: Math.sin(p.ang) * v, t: d.throw!.kind === 'fire' ? 9 : d.throw!.fuse, kind: d.throw!.kind, dmg: d.throw!.dmg, radius: d.throw!.radius * TS, spr, owner: p, z: 0, vz: 260, pops: 3 });
     sfx.swing();
     this.ui.lootTick();
@@ -614,7 +589,7 @@ export class RaidScene extends Phaser.Scene {
     let pile = this.conts.find(c => c.type === 'pile' && dist(c.x, c.y, p.x, p.y) < 30);
     if (!pile) {
       pile = { id: this.conts.length + 1000, x: p.x, y: p.y, type: 'pile', name: 'Выброшенные вещи', icon: '🧺', grid: newGrid(6, 6), searched: true, hidden: 0, search: 0 };
-      pile.spr = this.add.image(p.x, p.y, 'c_pile').setDepth(6);
+      pile.obj = this.w.dynProp('boxes', 0.7, p.x, p.y);
       this.conts.push(pile);
     }
     if (addToGrid(pile.grid, it) > 0) { pile.grid.h += 4; addToGrid(pile.grid, it); }
@@ -635,6 +610,9 @@ export class RaidScene extends Phaser.Scene {
       if (d < bd + 8) { bd = d; best = { kind: 'door', d: dr }; }
     }
     this.interactTarget = best;
+    if (best?.kind === 'cont') this.w.setFocus(best.c!.x, best.c!.y, best.c!.type === 'car' ? 1.4 : 0.7);
+    else if (best?.kind === 'door') this.w.setFocus((best.d!.x + 0.5) * TS, (best.d!.y + 0.5) * TS, 0.7);
+    else this.w.setFocus(null);
     let label: string | null = null;
     if (best?.kind === 'cont') label = `${best.c!.icon} ${best.c!.searched ? 'Открыть' : 'Обыскать'}: ${best.c!.name}`;
     if (best?.kind === 'door') {
@@ -656,11 +634,9 @@ export class RaidScene extends Phaser.Scene {
       const ex = this.extracts.find(e => e.kind === 'flare' && !e.flareUsed && dist(p.x, p.y, e.px, e.py) < TS * 1.8);
       if (ex) {
         if (takeFrom(playerGrids(P), 'flare', 1) > 0) {
-          ex.flareUsed = true; ex.ring?.setAlpha(1);
+          ex.flareUsed = true; this.w.flareLit(ex.idx);
           this.ui.toast('Ракета запущена! Вертолёт будет через 20 секунд — держите площадку.', 'ok');
           this.noise(ex.px, ex.py, 25, p);
-          const fl = this.add.image(ex.px, ex.py, 'fx_fire').setDepth(45).setScale(2);
-          this.tweens.add({ targets: fl, y: ex.py - 200, alpha: 0, duration: 2500, onComplete: () => fl.destroy() });
         }
       }
       return null;
@@ -672,7 +648,7 @@ export class RaidScene extends Phaser.Scene {
       if (k.uses <= 0) { const g = this.findPlayerItem(k.uid); if (g) removeFromGrid(g, k.uid); this.ui.toast('Ключ сломался', 'info'); }
       // open all doors of this room with the same key that are adjacent
       const open = this.doors.filter(d => d.key === t.d!.key && Math.abs(d.x - t.d!.x) + Math.abs(d.y - t.d!.y) <= 12);
-      for (const d of open) this.setTile(d.x, d.y, T.TILEF);
+      for (const d of open) { this.setTile(d.x, d.y, T.TILEF); this.w.openDoor(d.x, d.y); }
       this.doors = this.doors.filter(d => !open.includes(d));
       sfx.unlock();
       this.ui.toast('Дверь открыта', 'ok');
@@ -687,7 +663,6 @@ export class RaidScene extends Phaser.Scene {
   setTile(x: number, y: number, t: number) {
     const m = this.map;
     m.tiles[y * m.w + x] = t; m.flags[y * m.w + x] = flagFor(t);
-    this.layer.putTileAt(this.tileIndex(x, y), x, y);
   }
   closeCont() { this.openCont = null; }
   updateSearch(dt: number) {
@@ -705,7 +680,7 @@ export class RaidScene extends Phaser.Scene {
   }
   markSearched(c: RCont) {
     this.searched++; this.xp += 6;
-    c.spr?.setTint(0x888888);
+    this.w.setMarker(c.id, c.x, c.y, false);
   }
 
   // ---------------- zombies ----------------
@@ -750,7 +725,7 @@ export class RaidScene extends Phaser.Scene {
         if (z.spitCd <= 0) {
           z.spitCd = 2.6 + Math.random();
           const a = Math.atan2(t.y - z.y, t.x - z.x) + (Math.random() - 0.5) * 0.15;
-          const spr = this.add.image(z.x, z.y, 'fx_spit').setDepth(25);
+          const spr = this.w.projectile('spit');
           this.projs.push({ x: z.x, y: z.y, vx: Math.cos(a) * 330, vy: Math.sin(a) * 330, t: 2, kind: 'spit', dmg: 14, radius: 14, spr, owner: z, z: 0, vz: 0 });
           sfx.spit(dp);
         }
@@ -765,7 +740,8 @@ export class RaidScene extends Phaser.Scene {
       if (d > z.r + t.r + 20 && z.atkCd < 0.35) z.atkCd = 0.35; // wind-up before the first bite
       if (d < z.r + t.r + 8 && z.atkCd <= 0) {
         z.atkCd = z.st.cd;
-        this.zombieHit(z, t);
+        z.view.attack('zombie');
+        this.later(0.22, () => { if (z.alive && t.alive && dist(z.x, z.y, t.x, t.y) < z.r + t.r + 18) this.zombieHit(z, t); });
       }
     } else if (z.state === 'invest') {
       speed = z.st.walk * 1.6;
@@ -994,7 +970,6 @@ export class RaidScene extends Phaser.Scene {
 
   // ---------------- bullets & damage ----------------
   updateBullets(dt: number) {
-    const g = this.tracerG; g.clear();
     const list = this.bullets;
     for (let i = list.length - 1; i >= 0; i--) {
       const b = list[i];
@@ -1014,8 +989,7 @@ export class RaidScene extends Phaser.Scene {
       }
       const nx = b.x + b.dx * hitT, ny = b.y + b.dy * hitT;
       // tracer
-      g.lineStyle(2, b.owner.faction === 'p' ? 0xffe8a0 : 0xffa070, 0.75);
-      g.beginPath(); g.moveTo(b.life === 0 ? b.px : b.x, b.life === 0 ? b.py : b.y); g.lineTo(nx, ny); g.strokePath();
+      this.w.tracer(b.life === 0 ? b.px : b.x, b.life === 0 ? b.py : b.y, nx, ny, b.owner.faction === 'p');
       b.life++;
       if (hitA) {
         this.damage(hitA, b.dmg, b.pen, b.owner, 'bullet', b.dx, b.dy);
@@ -1029,22 +1003,11 @@ export class RaidScene extends Phaser.Scene {
       if (b.left <= 0) list.splice(i, 1);
     }
   }
-  spark(x: number, y: number) {
-    for (let i = 0; i < 3; i++) {
-      const s = this.add.image(x, y, 'fx_spark').setDepth(32);
-      const a = Math.random() * 6.28;
-      this.tweens.add({ targets: s, x: x + Math.cos(a) * 14, y: y + Math.sin(a) * 14, alpha: 0, duration: 180, onComplete: () => s.destroy() });
-    }
-  }
-  blood(x: number, y: number, big = false) {
-    const img = this.add.image(x + (Math.random() - 0.5) * 10, y + (Math.random() - 0.5) * 10, 'blood' + Math.floor(Math.random() * 4)).setDepth(4).setRotation(Math.random() * 6.28).setScale(big ? 1.1 : 0.5 + Math.random() * 0.4);
-    this.decals.push(img);
-    if (this.decals.length > 160) this.decals.shift()!.destroy();
-  }
+  spark(x: number, y: number) { this.w.spark(x, y); }
+  blood(x: number, y: number, big = false) { this.w.blood(x, y, big); }
   showDmg(x: number, y: number, n: number, col = '#ffe066') {
     if (!P.settings.damageNumbers) return;
-    const t = this.add.text(x, y - 14, String(Math.round(n)), { fontFamily: 'system-ui', fontSize: '13px', fontStyle: 'bold', color: col, stroke: '#000', strokeThickness: 3, resolution: 2 }).setOrigin(0.5).setDepth(60);
-    this.tweens.add({ targets: t, y: y - 40, alpha: 0, duration: 650, onComplete: () => t.destroy() });
+    this.w.dmgNumber(x, y, n, col);
   }
 
   /** Armor model: returns damage multiplier and mutates durability. */
@@ -1084,7 +1047,8 @@ export class RaidScene extends Phaser.Scene {
       if (kind === 'bullet' && Math.random() < 0.12) mul *= 1.8; // headshot
     }
     const d = dmg * mul;
-    a.hp -= d; a.hitFlash = 0.08;
+    a.hp -= d; a.hitFlash = 0.08; a.view.hit();
+    if (kind === 'bullet' || kind === 'melee') this.w.bloodHit(a.x, a.y, dx, dy, a instanceof Zombie);
     if (src === this.player) this.showDmg(a.x, a.y, d, mul > 1.5 ? '#ff6b6b' : mul < 0.5 ? '#9ab' : '#ffe066');
     if (kind === 'bullet' || kind === 'melee') { this.blood(a.x + dx * 10, a.y + dy * 10); if (dx || dy) this.moveActor(a, dx * 3, dy * 3); }
     if (a.hp <= 0) a.die(src);
@@ -1094,18 +1058,16 @@ export class RaidScene extends Phaser.Scene {
     if (!p.alive || n <= 0) return;
     p.hp -= n;
     p.hitFlash = silent ? p.hitFlash : 0.12;
-    if (!silent) { sfx.hurt(); this.ui.hurt(n); this.cameras.main.shake(90, 0.004); if (this.openCont) { this.openCont = null; this.ui.closeLoot(); } }
+    if (!silent) { sfx.hurt(); this.ui.hurt(n); this.w.shake(0.12); p.view.hit(); if (this.openCont) { this.openCont = null; this.ui.closeLoot(); } }
     if (p.hp <= 0) { this.deathCause = cause; p.die(src); }
   }
   deathCause = '';
 
   onKill(a: Zombie | Bandit, src: Actor | null) {
     const x = a.x, y = a.y;
-    // corpse
-    const corpse = this.add.image(x, y, a.body.texture.key).setDepth(3).setRotation(a.ang + (Math.random() - 0.5)).setTint(0x777777).setAlpha(0.9);
-    if (a instanceof Bandit && a.boss) corpse.setScale(1.15);
-    this.blood(x, y, true);
-    a.spr.destroy();
+    // the actor model stays as a corpse
+    a.view.die(); a.view.setShown(true);
+    this.later(0.6, () => this.blood(x, y, true));
     const byPlayer = src === this.player;
     if (a instanceof Zombie) {
       if (byPlayer) { this.kills[a.type] = (this.kills[a.type] ?? 0) + 1; this.xp += a.st.xp; }
@@ -1144,10 +1106,10 @@ export class RaidScene extends Phaser.Scene {
       if (pr.kind === 'spit') {
         const nx = pr.x + pr.vx * dt, ny = pr.y + pr.vy * dt;
         pr.t -= dt;
-        if ((this.flagAt(nx, ny) & F_BULLET) || pr.t <= 0) { this.acidSplash(pr.x, pr.y); pr.spr.destroy(); this.projs.splice(i, 1); continue; }
-        pr.x = nx; pr.y = ny; pr.spr.setPosition(nx, ny);
+        if ((this.flagAt(nx, ny) & F_BULLET) || pr.t <= 0) { this.acidSplash(pr.x, pr.y); this.w.removeObj(pr.spr); this.projs.splice(i, 1); continue; }
+        pr.x = nx; pr.y = ny; this.w.moveProjectile(pr.spr, nx, ny, 26);
         const p = this.player;
-        if (p.alive && dist(nx, ny, p.x, p.y) < p.r + 6) { this.damage(p, pr.dmg, 0, pr.owner, 'acid'); this.acidSplash(nx, ny); pr.spr.destroy(); this.projs.splice(i, 1); }
+        if (p.alive && dist(nx, ny, p.x, p.y) < p.r + 6) { this.damage(p, pr.dmg, 0, pr.owner, 'acid'); this.acidSplash(nx, ny); this.w.removeObj(pr.spr); this.projs.splice(i, 1); }
         continue;
       }
       // thrown items: move with friction, bounce off walls
@@ -1158,39 +1120,29 @@ export class RaidScene extends Phaser.Scene {
       if (this.flagAt(nx, pr.y) & F_SOLID) { pr.vx *= -0.4; nx = pr.x; }
       if (this.flagAt(pr.x, ny) & F_SOLID) { pr.vy *= -0.4; ny = pr.y; }
       pr.x = nx; pr.y = ny;
-      pr.spr.setPosition(nx, ny - pr.z * 0.3).setScale((pr.kind === 'fire' ? 0.6 : 1) * (1 + pr.z / 300));
+      this.w.moveProjectile(pr.spr, nx, ny, pr.z, Math.hypot(pr.vx, pr.vy) * dt * 0.05);
       if (pr.kind === 'fire') {
-        if (pr.z <= 0 && pr.vz < 0) { this.ignite(pr.x, pr.y, pr.radius, pr.dmg); pr.spr.destroy(); this.projs.splice(i, 1); }
+        if (pr.z <= 0 && pr.vz < 0) { this.ignite(pr.x, pr.y, pr.radius, pr.dmg); this.w.removeObj(pr.spr); this.projs.splice(i, 1); }
         continue;
       }
       pr.t -= dt;
       if (pr.t <= 0) {
-        if (pr.kind === 'frag') { this.explode(pr.x, pr.y, pr.radius, pr.dmg, pr.owner); pr.spr.destroy(); this.projs.splice(i, 1); }
+        if (pr.kind === 'frag') { this.explode(pr.x, pr.y, pr.radius, pr.dmg, pr.owner); this.w.removeObj(pr.spr); this.projs.splice(i, 1); }
         else if (pr.kind === 'noise') {
           sfx.pop(dist(pr.x, pr.y, this.player.x, this.player.y));
           this.noise(pr.x, pr.y, 16, pr.owner);
-          const fl = this.add.image(pr.x, pr.y, 'fx_flash').setDepth(31);
-          this.tweens.add({ targets: fl, alpha: 0, duration: 200, onComplete: () => fl.destroy() });
+          this.w.muzzle(pr.x, pr.y, Math.random() * 6.28, false);
           pr.pops = (pr.pops ?? 1) - 1; pr.t = 0.7;
-          if (pr.pops <= 0) { pr.spr.destroy(); this.projs.splice(i, 1); }
+          if (pr.pops <= 0) { this.w.removeObj(pr.spr); this.projs.splice(i, 1); }
         }
       }
     }
   }
-  acidSplash(x: number, y: number) {
-    const a = this.add.image(x, y, 'acidpool').setDepth(4).setScale(0.6);
-    this.tweens.add({ targets: a, alpha: 0, duration: 3000, onComplete: () => a.destroy() });
-  }
+  acidSplash(x: number, y: number) { this.w.acid(x, y); }
   explode(x: number, y: number, r: number, dmg: number, owner: Actor) {
     sfx.boom(dist(x, y, this.player.x, this.player.y));
-    this.cameras.main.shake(300, 0.012 * Math.max(0.2, 1 - dist(x, y, this.player.x, this.player.y) / (TS * 20)));
-    const fl = this.add.image(x, y, 'fx_flash').setDepth(45).setScale(r / 10);
-    this.tweens.add({ targets: fl, alpha: 0, scale: r / 6, duration: 350, onComplete: () => fl.destroy() });
-    for (let i = 0; i < 8; i++) {
-      const s = this.add.image(x, y, 'fx_smoke').setDepth(44).setScale(1.5);
-      const a = Math.random() * 6.28;
-      this.tweens.add({ targets: s, x: x + Math.cos(a) * r * 0.7, y: y + Math.sin(a) * r * 0.7, alpha: 0, scale: 3, duration: 900 + Math.random() * 600, onComplete: () => s.destroy() });
-    }
+    this.w.shake(0.5 * Math.max(0.2, 1 - dist(x, y, this.player.x, this.player.y) / (TS * 20)));
+    this.w.explode(x, y, r);
     for (const a of [this.player as Actor, ...this.zombies, ...this.bandits]) {
       if (!a.alive) continue;
       const d = dist(x, y, a.x, a.y);
@@ -1201,51 +1153,45 @@ export class RaidScene extends Phaser.Scene {
   }
   ignite(x: number, y: number, r: number, dmg: number) {
     sfx.boom(dist(x, y, this.player.x, this.player.y) + 400);
-    const parts: Phaser.GameObjects.Image[] = [];
-    for (let i = 0; i < 10; i++) {
-      const a = Math.random() * 6.28, rr = Math.random() * r * 0.8;
-      parts.push(this.add.image(x + Math.cos(a) * rr, y + Math.sin(a) * rr, 'fx_fire').setDepth(26).setScale(1 + Math.random()));
-    }
-    this.fires.push({ x, y, r, t: 6, dmg, parts });
+    this.fires.push({ x, y, r, t: 6, dmg });
+    this.w.scorch(x, y, r / TS);
     this.noise(x, y, 10, this.player);
   }
   updateFires(dt: number) {
     for (let i = this.fires.length - 1; i >= 0; i--) {
       const f = this.fires[i];
       f.t -= dt;
-      for (const p of f.parts) { p.setAlpha(0.6 + Math.random() * 0.4).setScale(0.8 + Math.random() * 0.8); }
+      this.w.fireTick(f.x, f.y, f.r, dt);
       for (const a of [this.player as Actor, ...this.zombies, ...this.bandits]) {
         if (a.alive && dist(f.x, f.y, a.x, a.y) < f.r) this.damage(a, f.dmg * dt, 0, this.player, 'fire');
       }
-      if (f.t <= 0) { f.parts.forEach(p => p.destroy()); this.fires.splice(i, 1); }
+      if (f.t <= 0) this.fires.splice(i, 1);
     }
   }
 
   // ---------------- vision ----------------
   updateVision() {
-    const p = this.player, cam = this.cameras.main;
+    const p = this.player;
     const far = TS * 12.5, near = TS * 3.2, cone = 0.95;
     const px = p.x, py = p.y;
-    const g = this.visG; g.clear(); g.fillStyle(0xffffff, 1); g.beginPath();
     for (let i = 0; i < NR; i++) {
       const a = (i / NR) * Math.PI * 2;
       const da = Math.abs(ANG(a - p.ang));
       const R = da < cone ? far : da < cone + 0.25 ? near + (far - near) * (1 - (da - cone) / 0.25) : near;
-      const d = this.castRay(px, py, a, R, F_OPAQUE) + 6;
-      this.rays[i] = d;
-      const x = px + Math.cos(a) * d, y = py + Math.sin(a) * d;
-      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      this.rays[i] = this.castRay(px, py, a, R, F_OPAQUE) + 6;
     }
-    g.closePath(); g.fillPath();
-    const v = cam.worldView;
-    this.dark.clear(); this.dark.fillStyle(0x04060a, this.loc.dark); this.dark.fillRect(v.x - 64, v.y - 64, v.width + 128, v.height + 128);
-    // hide enemies outside vision
-    for (const a of [...this.zombies, ...this.bandits]) {
-      if (!a.alive) continue;
-      const d = dist(px, py, a.x, a.y);
-      let ang = Math.atan2(a.y - py, a.x - px); if (ang < 0) ang += Math.PI * 2;
+    const seen = (x: number, y: number, r: number) => {
+      const d = dist(px, py, x, y);
+      let ang = Math.atan2(y - py, x - px); if (ang < 0) ang += Math.PI * 2;
       const ri = Math.floor((ang / (Math.PI * 2)) * NR) % NR;
-      a.spr.setVisible(d < this.rays[ri] + a.r * 0.5 || d < TS * 1.2);
+      return d < this.rays[ri] + r || d < TS * 1.2;
+    };
+    // hide enemies outside vision (corpses stay visible)
+    for (const a of [...this.zombies, ...this.bandits]) { if (a.alive) a.view.setShown(seen(a.x, a.y, a.r * 0.5)); }
+    // loot markers on unsearched containers in sight
+    for (const c of this.conts) {
+      if (c.searched || Math.abs(c.x - px) > TS * 9 || Math.abs(c.y - py) > TS * 9) { if (!c.searched) this.w.setMarker(c.id, c.x, c.y, false); continue; }
+      this.w.setMarker(c.id, c.x, c.y, seen(c.x, c.y, 20), c.locked ? 'lock' : 'loot');
     }
   }
 
@@ -1264,7 +1210,6 @@ export class RaidScene extends Phaser.Scene {
       const need = inZone.kind === 'flare' ? 20 : 7;
       if (this.extracting >= need) this.endRaid('survived', undefined, inZone.name);
     }
-    for (const e of this.extracts) if (e.ring) e.ring.rotation += dt * 0.4;
   }
 
   pushHud() {
@@ -1278,7 +1223,7 @@ export class RaidScene extends Phaser.Scene {
     if (p.regen > 0) buffs.push(`❤️‍🩹 ${Math.ceil(p.regen)}с`);
     this.ui.hud({
       hp: p.hp, maxHp: p.maxHp, energy: p.energy, water: p.water, stamina: p.stamina, bleed: p.bleed, fracture: p.fracture, pain: p.pain > 0,
-      weapon: it ? def(it.id).name : P.gear.melee ? def(P.gear.melee.id).name : 'Кулаки', ammo: ammoStr,
+      weapon: it ? def(it.id).name : P.gear.melee ? def(P.gear.melee.id).name : 'Кулаки', weaponId: it?.id ?? P.gear.melee?.id, ammo: ammoStr,
       reload: p.reloadT > 0 ? 1 - p.reloadT / p.reloadTotal : 0, action: p.actionT > 0 ? 1 - p.actionT / p.actionTotal : 0, actionName: p.actionName,
       time: this.timeLeft, slot: p.slot,
       extracts: this.extracts.map(e => ({ name: e.name, dist: dist(p.x, p.y, e.px, e.py) / TS, ang: Math.atan2(e.py - p.y, e.px - p.x), kind: e.kind === 'flare' && e.flareUsed ? 'normal' : e.kind })),
@@ -1289,7 +1234,7 @@ export class RaidScene extends Phaser.Scene {
 
   playerDied(_src: Actor | null) {
     sfx.death();
-    this.player.spr.setAlpha(0.5);
+    this.player.view.die();
     this.endRaid('dead', this.deathCause);
   }
 
@@ -1304,7 +1249,7 @@ export class RaidScene extends Phaser.Scene {
     for (const { p } of walk(P.pockets)) markAll(p.item);
     const res: RaidResult = { status, loc: this.loc.id, cause, extractName, kills: { ...this.kills }, xp: this.xp, time: this.elapsed, searched: this.searched, lootValue };
     (res as any).killLog = this.killLog;
-    this.time.delayedCall(status === 'dead' ? 1600 : 600, () => this.ui.end(res));
+    this.later(status === 'dead' ? 2.2 : 0.8, () => this.ui.end(res));
   }
 
   // helpers for UI

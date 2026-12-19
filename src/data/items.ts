@@ -266,7 +266,7 @@ export const def = (id: string): ItemDef => {
 };
 
 export const RARITY_NAMES = ['Обычный', 'Необычный', 'Редкий', 'Эпический', 'Легендарный'];
-export const RARITY_COLORS = ['#5b5f58', '#3f7a3a', '#2f5f9a', '#7a3f9a', '#b07a1a'];
+export const RARITY_COLORS = ['#6a7079', '#4d9a48', '#3b78cc', '#9a52cc', '#e0a02a'];
 export const CAT_NAMES: Record<string, string> = {
   weapon: 'Оружие', melee: 'Холодное оружие', ammo: 'Боеприпасы', armor: 'Бронежилет', helmet: 'Шлем', rig: 'Разгрузка',
   backpack: 'Рюкзак', secure: 'Защищённый контейнер', med: 'Медицина', food: 'Провизия', throw: 'Метательное', barter: 'Бартер',

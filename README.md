@@ -1,6 +1,6 @@
 # Мёртвая Зона: Эвакуация
 
-Экстракшн-шутер с видом сверху в мире зомби-апокалипсиса. Браузерная игра (PWA) для iPhone и ПК.
+Экстракшн-шутер в 3D с камерой под наклоном, в мире зомби-апокалипсиса. Браузерная игра (PWA) для iPhone и ПК.
 
 **Играть:** https://w1llb0.github.io/escape-from-zombies/
 
@@ -13,6 +13,8 @@
 Резервная копия прогресса: вкладка «Профиль» → «Экспорт».
 
 ## Что есть
+- 3D-графика: low-poly модели, динамический свет и тени, туман войны по линии видимости, день / сумерки / ночь с фонариком
+- Убежище с 3D-бункером и персонажем в текущем снаряжении, иконки предметов из 3D-моделей
 - 3 локации с процедурной генерацией: «Тихие Сосны», промзона «Восход», «Карантинный центр»
 - Зомби 4 типов (ходячие, бегуны, громилы, плевуны), мародёры и босс «Мясник»
 - Почти 200 предметов: 15 видов огнестрела, холодное оружие, 15 типов патронов с пробитием, броня и шлемы 1–5 класса, разгрузки, рюкзаки, медицина, еда, гранаты, ключи, бартер, ценности
@@ -33,4 +35,13 @@ npm run dev        # http://localhost:5173 (и по Wi-Fi — адрес пок�
 npm run typecheck
 npm run build
 ```
-Стек: TypeScript, Vite, Phaser 3, vite-plugin-pwa. Деплой — GitHub Actions → GitHub Pages при пуше в `main`.
+Стек: TypeScript, Vite, Three.js, vite-plugin-pwa. Деплой — GitHub Actions → GitHub Pages при пуше в `main`.
+
+Модели лежат в `public/models/` уже сжатыми (meshopt + webp). Чтобы пересобрать их из исходных паков:
+```bash
+node scripts/build-assets.mjs <папка с исходными .glb>
+```
+Dev-галерея моделей: `/gallery.html?m=props` и `/gallery.html?m=chars&a=Run_Shoot&w=AK`.
+
+## Ассеты
+3D-модели — [Quaternius](https://quaternius.com) (лицензия CC0): Toon Shooter Game Kit, Post-Apocalypse Pack, Ultimate House Interior, Stylized Nature MegaKit, Survival Pack, Cars Bundle, Furniture Pack, Ultimate Guns Pack. Подробнее — `public/models/LICENSE.txt`.

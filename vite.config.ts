@@ -18,8 +18,8 @@ export default defineConfig({
         lang: 'ru',
         display: 'fullscreen',
         orientation: 'landscape',
-        background_color: '#0d0f0c',
-        theme_color: '#0d0f0c',
+        background_color: '#0a0c0f',
+        theme_color: '#0a0c0f',
         start_url: '.',
         scope: '.',
         icons: [
@@ -29,7 +29,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,png,svg,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,png,svg,webmanifest,glb}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
       },
     }),

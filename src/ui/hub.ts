@@ -13,6 +13,8 @@ import { itemMenu, type MenuAction } from './menu';
 import { quickMove, slotFor, moveItem, type Src } from '../core/move';
 import { makeItem, addToGrid, sortGrid, findSpot, removeFromGrid, walk, playerGrids, gridValue } from '../core/inv';
 import { startRaid } from './raidui';
+import { hubScene, showHubScene } from '../gfx/hubscene';
+import { gunMesh } from '../raid/RaidScene';
 import type { RaidResult } from '../raid/RaidScene';
 import { setSound } from '../raid/sfx';
 
@@ -21,10 +23,11 @@ let tab: Tab = 'gear';
 let traderId = 'old';
 let traderMode: 'buy' | 'sell' = 'buy';
 const root = () => document.getElementById('hub')!;
-const cellSz = () => Math.max(30, Math.min(44, Math.floor(Math.min(innerWidth / 26, innerHeight / 11))));
+const cellSz = () => Math.max(28, Math.min(44, Math.floor(Math.min(innerWidth / 28, innerHeight / 11))));
 
 export function showHub() {
   root().classList.add('on');
+  showHubScene();
   setSound(P.settings.sound);
   applyStashSize();
   const cash = cashInCoupons();
@@ -52,6 +55,7 @@ function render() {
       class: 'tab' + (tab === id ? ' on' : '') + (id === 'raid' ? ' raid' : ''), onclick: () => { tab = id; render(); },
     }, ic, h('span', {}, ' ' + name), id === 'quests' && doneQuests ? h('em', {}, String(doneQuests)) : null, id === 'hideout' && crafted ? h('em', {}, String(crafted)) : null))),
     h('main', { class: 'content' }, page()));
+  if (tab !== 'gear') hubScene().setDoll(null);
   const sc = [...r.querySelectorAll('.scroll')];
   sc.forEach((e, i) => { if (scrollers[i] !== undefined) e.scrollTop = scrollers[i]; });
 }
@@ -71,7 +75,7 @@ function gearColumn(cell: number): HTMLElement {
   const s = (slot: GearSlot, label: string) => slotView(slot, label, P.gear, cell);
   const col = h('div', { class: 'pcol scroll gearcol' },
     h('div', { class: 'phead' }, 'Снаряжение'),
-    h('div', { class: 'slots' }, s('primary', 'Основное'), s('secondary', 'Пистолет'), s('melee', 'Холодное'), s('helmet', 'Шлем'), s('armor', 'Броня'), s('rig', 'Разгрузка'), s('backpack', 'Рюкзак'), s('secure', 'Подсумок')),
+    h('div', { class: 'slots', style: { maxWidth: cell * 10 + 26 + 'px' } }, s('primary', 'Основное'), s('secondary', 'Пистолет'), s('melee', 'Холодное'), s('helmet', 'Шлем'), s('armor', 'Броня'), s('rig', 'Разгрузка'), s('backpack', 'Рюкзак'), s('secure', 'Подсумок')),
     gridView(P.pockets, cell, { title: 'Карманы' }));
   if (P.gear.rig?.grid) col.append(gridView(P.gear.rig.grid, cell, { title: 'Разгрузка' }));
   if (P.gear.backpack?.grid) col.append(gridView(P.gear.backpack.grid, cell, { title: 'Рюкзак' }));
@@ -89,7 +93,10 @@ function stashColumn(cell: number, title = 'Схрон'): HTMLElement {
 function gearPage(): HTMLElement {
   const cell = cellSz();
   setInvContext({ gear: P.gear }, () => { save(); render(); }, gearTap);
-  return h('div', { class: 'split' }, gearColumn(cell), stashColumn(cell));
+  const doll = h('div', { class: 'doll' }, h('div', { class: 'dollname' }, `Выживший · ур. ${P.level}`), h('div', { class: 'dollhint' }, '⟲ покрутить'));
+  const hs = hubScene(); hs.setDoll(doll);
+  hs.setGun(gunMesh(P.gear.primary?.id ?? P.gear.secondary?.id ?? P.gear.melee?.id));
+  return h('div', { class: 'split' }, gearColumn(cell), doll, stashColumn(cell));
 }
 
 function bestSale(it: Item): { t: string; p: number } {
